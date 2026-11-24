@@ -289,26 +289,81 @@ export async function updateGroupRoom(request: Request, response: Response, next
   }
 }
 
+interface RoomMessageSummary {
+  _id: string;
+  lastMessage: { text: string; senderId: string; timestamp: Date };
+  unreadCount?: number;
+}
+
+async function getRoomMessageSummaries(roomIds: string[], userId: string, includeUnread = false) {
+  if (roomIds.length === 0) return new Map<string, RoomMessageSummary>();
+
+  const unreadCount = {
+    $sum: {
+      $cond: [
+        {
+          $and: [
+            { $ne: ["$senderId", userId] },
+            { $not: [{ $in: [userId, { $ifNull: ["$readBy", []] }] }] },
+          ],
+        },
+        1,
+        0,
+      ],
+    },
+  };
+
+  const summaries = await MessageModel.aggregate<RoomMessageSummary>([
+    { $match: { roomId: { $in: roomIds }, deletedFor: { $ne: userId }, deletedForEveryone: { $ne: true } } },
+    { $sort: { roomId: 1, timestamp: -1, _id: -1 } },
+    {
+      $group: {
+        _id: "$roomId",
+        lastMessage: {
+          $first: {
+            text: { $substrCP: [{ $ifNull: ["$text", ""] }, 0, 160] },
+            senderId: "$senderId",
+            timestamp: "$timestamp",
+          },
+        },
+        ...(includeUnread && { unreadCount }),
+      },
+    },
+  ]);
+  return new Map(summaries.map((summary) => [summary._id, summary]));
+}
+
 export async function listRooms(request: Request, response: Response, next: NextFunction): Promise<void> {
+  const userId = request.user!.userId;
+
   try {
     const rooms = await RoomModel.find({
-      participants: request.user!.userId,
-      $or: [{ status: { $ne: "pending" } }, { requestedBy: request.user!.userId }],
+      participants: userId,
+      $or: [{ status: { $ne: "pending" } }, { requestedBy: userId }],
     }).sort({ createdAt: -1 });
 
     const directParticipantIds = rooms
       .filter((room) => room.type === "direct")
-      .flatMap((room) => room.participants.filter((participantId: string) => participantId !== request.user!.userId));
-    const directUsers = await UserModel.find({ userId: { $in: directParticipantIds } }).select("userId name username").lean();
+      .flatMap((room) => room.participants.filter((participantId: string) => participantId !== userId));
+    const [directUsers, summaries] = await Promise.all([
+      UserModel.find({ userId: { $in: directParticipantIds } }).select("userId name username").lean(),
+      getRoomMessageSummaries(rooms.map((room) => room.roomId), userId, true),
+    ]);
     const directUsersById = new Map(directUsers.map((user) => [user.userId, user]));
 
     response.status(200).json({
       success: true,
       data: {
         rooms: rooms.map((room) => {
-          const otherUserId = room.type === "direct" ? room.participants.find((participantId: string) => participantId !== request.user!.userId) : undefined;
+          const otherUserId = room.type === "direct" ? room.participants.find((participantId: string) => participantId !== userId) : undefined;
           const directUser = otherUserId ? directUsersById.get(otherUserId) : undefined;
-          return { ...room.toJSON(), directUser: directUser ? { userId: directUser.userId, name: directUser.name, username: directUser.username } : undefined };
+          const summary = summaries.get(room.roomId);
+          return {
+            ...room.toJSON(),
+            directUser: directUser ? { userId: directUser.userId, name: directUser.name, username: directUser.username } : undefined,
+            lastMessage: summary?.lastMessage ?? null,
+            unreadCount: summary?.unreadCount ?? 0,
+          };
         }),
       },
     });
@@ -328,25 +383,19 @@ export async function listRoomRequests(request: Request, response: Response, nex
       declinedAt: { $exists: false },
     }).sort({ createdAt: -1, _id: -1 });
 
-    const [senders, previews] = await Promise.all([
+    const [senders, summaries] = await Promise.all([
       UserModel.find({ userId: { $in: rooms.map((room) => room.requestedBy) } })
         .select("userId name username -_id").lean(),
-      MessageModel.aggregate<{ _id: string; text: string; senderId: string; timestamp: Date }>([
-        { $match: { roomId: { $in: rooms.map((room) => room.roomId) }, deletedFor: { $ne: userId }, deletedForEveryone: { $ne: true } } },
-        { $sort: { roomId: 1, timestamp: -1, _id: -1 } },
-        { $group: { _id: "$roomId", text: { $first: "$text" }, senderId: { $first: "$senderId" }, timestamp: { $first: "$timestamp" } } },
-        { $project: { text: { $substrCP: [{ $ifNull: ["$text", ""] }, 0, 160] }, senderId: 1, timestamp: 1 } },
-      ]),
+      getRoomMessageSummaries(rooms.map((room) => room.roomId), userId),
     ]);
     const sendersById = new Map(senders.map((sender) => [sender.userId, sender]));
-    const previewsByRoomId = new Map(previews.map(({ _id, ...preview }) => [_id, preview]));
 
     response.status(200).json({
       success: true,
       data: { rooms: rooms.map((room) => ({
         ...room.toJSON(),
         directUser: sendersById.get(room.requestedBy),
-        lastMessage: previewsByRoomId.get(room.roomId) ?? null,
+        lastMessage: summaries.get(room.roomId)?.lastMessage ?? null,
       })) },
     });
   } catch (error) {

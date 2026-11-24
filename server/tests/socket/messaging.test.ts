@@ -243,6 +243,18 @@ describe("socket messaging", () => {
 
       expect(message).toMatchObject({ event: "new_message", roomId, senderId: sender.user.userId, text: "hello" });
 
+      const lastMessage = { text: "hello", senderId: sender.user.userId, timestamp: message.timestamp };
+      const listRooms = (token: string) => api.get("/api/v1/rooms").set(bearer(token)).expect(200);
+      const senderRooms = await listRooms(sender.token);
+      expect(senderRooms.body.data.rooms).toEqual([
+        expect.objectContaining({ roomId, status: "pending", lastMessage, unreadCount: 0 }),
+      ]);
+      await api.patch(`/api/v1/rooms/${roomId}/accept`).set(bearer(receiver.token)).expect(200);
+      const receiverRooms = await listRooms(receiver.token);
+      expect(receiverRooms.body.data.rooms).toEqual([
+        expect.objectContaining({ roomId, status: "accepted", lastMessage, unreadCount: 1 }),
+      ]);
+
       const typing = new Promise<unknown>((resolve) => senderSocket.once("typing", resolve));
       receiverSocket.emit("typing", { roomId });
       expect(await typing).toMatchObject({ roomId, senderId: receiver.user.userId });
@@ -260,6 +272,11 @@ describe("socket messaging", () => {
       const read = new Promise<unknown>((resolve) => senderSocket.once("message_read", resolve));
       receiverSocket.emit("message_read", receipt);
       expect(await read).toMatchObject({ ...receipt, readerId: receiver.user.userId });
+
+      const readRooms = await listRooms(receiver.token);
+      expect(readRooms.body.data.rooms).toEqual([
+        expect.objectContaining({ roomId, lastMessage, unreadCount: 0 }),
+      ]);
 
       const history = await api.get(`/api/v1/rooms/${roomId}/messages?limit=30`).set(bearer(receiver.token)).expect(200);
       expect(history.body.data.messages).toEqual([expect.objectContaining({ messageId: message.messageId, text: "hello", readBy: [receiver.user.userId] })]);
