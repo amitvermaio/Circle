@@ -5,6 +5,7 @@ import { Link, NavLink, Outlet, useMatch, useNavigate } from 'react-router'
 import { Logo } from '@/components/logo'
 import { ThemeSwitcher } from '@/components/theme-switcher'
 import { Button } from '@/components/ui/button'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { logout, type AuthenticatedUser } from '@/features/auth/auth.api'
 import { ChatRoom } from '@/features/chats/chat-room'
 import { listRoomRequests, listRooms, roomName, type Room, type RoomRequest } from '@/features/chats/chats.api'
@@ -33,6 +34,7 @@ export function ChatsPage({ user, onLogout }: { user: AuthenticatedUser; onLogou
   const [requests, setRequests] = useState<RoomRequest[]>([])
   const [requestsLoading, setRequestsLoading] = useState(true)
   const [requestsError, setRequestsError] = useState('')
+  const [confirmingLogout, setConfirmingLogout] = useState(false)
   const [busy, setBusy] = useState(false)
   const [rooms, setRooms] = useState<Room[]>([])
   const [loading, setLoading] = useState(true)
@@ -259,7 +261,7 @@ export function ChatsPage({ user, onLogout }: { user: AuthenticatedUser; onLogou
             </Button>
             <Button type="button" variant="ghost" size="sm"
               className="gap-2 border border-border px-2 text-muted-foreground hover:bg-muted hover:text-foreground"
-              onClick={handleLogout} disabled={busy}>
+              onClick={() => setConfirmingLogout(true)} disabled={busy}>
               <SignOutIcon className="size-4" aria-hidden />Log out
             </Button>
           </div>
@@ -293,6 +295,16 @@ export function ChatsPage({ user, onLogout }: { user: AuthenticatedUser; onLogou
           <p className="text-sm text-muted-foreground">Select a conversation to start chatting.</p>
         </section>
       )}
+      <ConfirmDialog
+        open={confirmingLogout}
+        title="Log out of Circle?"
+        confirmLabel="Log out"
+        busyLabel="Logging out"
+        tone="neutral"
+        busy={busy}
+        onCancel={() => setConfirmingLogout(false)}
+        onConfirm={handleLogout}
+      />
       {creating === 'direct' && <NewChatDialog onClose={() => setCreating(null)} onOpenRoom={openRoom} />}
       {creating === 'group' && <NewGroupDialog contacts={connectedContacts} onClose={() => setCreating(null)} onRoomChanged={openRoom} />}
       {settingsRoomId && selectedRoom?.type === 'group' && settingsRoomId === selectedRoom.roomId && (
