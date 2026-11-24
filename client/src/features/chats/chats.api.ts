@@ -18,7 +18,7 @@ export type Room = {
   status?: 'pending' | 'accepted'
   requestedBy?: string
   directUser?: ChatUser
-  lastMessage?: { text?: string } | null
+  lastMessage?: { text: string; senderId: string; timestamp: string } | null
   unreadCount?: number
 }
 
@@ -41,7 +41,7 @@ export function declineRoomRequest(roomId: string) {
 }
 
 export function listRooms(signal: AbortSignal) {
-  return api<{ rooms: Room[] }>('/api/v1/rooms', { signal })
+  return api<{ rooms: Room[] }>('/api/v1/rooms', { signal, cache: 'no-store' })
 }
 
 export function listRoomMessages(roomId: string, signal: AbortSignal, cursor?: string) {

@@ -487,7 +487,9 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Server<C
         const messagePayload = chatMessagePayloadSchema.safeParse(rawPayload);
 
         if (messagePayload.success) {
-          io.to(messagePayload.data.roomId).emit("new_message", messagePayload.data);
+          void emitNewMessage(io, messagePayload.data).catch((error: unknown) => {
+            console.error("Failed to broadcast chat message", error);
+          });
           return;
         }
 
@@ -591,6 +593,22 @@ async function isDirectRoomBlocked(room: Pick<Room, "type" | "participants">, us
 
 function toMediaPayload(media: Iterable<{ url: string; type: string; size: number }>): MediaPayload[] {
   return Array.from(media, ({ url, type, size }) => ({ url, type, size })) as MediaPayload[];
+}
+
+async function emitNewMessage(
+  io: Server<ClientToServerEvents, ServerToClientEvents, object, SocketData>,
+  message: ChatMessagePayload,
+): Promise<void> {
+  const room = await RoomModel.findOne({ roomId: message.roomId })
+    .select("participants status requestedBy +declinedAt").lean();
+  if (!room) return;
+
+  // A declined request stays hidden from the recipient's sidebar.
+  if (room.status === "pending" && room.declinedAt && room.requestedBy) {
+    io.to([message.roomId, getUserSocketRoom(room.requestedBy)]).emit("new_message", message);
+    return;
+  }
+  if (room.participants.length) io.to(room.participants.map(getUserSocketRoom)).emit("new_message", message);
 }
 
 async function emitTypingToRoom(

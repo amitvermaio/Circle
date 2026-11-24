@@ -1,5 +1,5 @@
 import { ArrowLeftIcon, ChatCircleIcon, ChatsCircleIcon, SignOutIcon, UserCircleIcon, UserPlusIcon, UsersIcon } from '@phosphor-icons/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useMatch, useNavigate } from 'react-router'
 
 import { Logo } from '@/components/logo'
@@ -13,7 +13,7 @@ import { GroupSettingsDialog, NewGroupDialog } from '@/features/chats/group-dial
 import { NewChatDialog } from '@/features/chats/new-chat-dialog'
 import { StoriesStrip } from '@/features/stories/stories-strip'
 import { ApiError, getAuthToken } from '@/lib/api'
-import { connectSocket, disconnectSocket } from '@/lib/socket'
+import { connectSocket, disconnectSocket, type RoomMessage } from '@/lib/socket'
 import { cn } from '@/lib/utils'
 
 export type RequestsContext = {
@@ -22,6 +22,27 @@ export type RequestsContext = {
   error: string
   retry: () => void
   onResolved: (roomId: string, acceptedRoom?: Room) => void
+}
+
+type RoomListChange =
+  | { roomId: string; message: NonNullable<Room['lastMessage']>; increment: boolean }
+  | { roomId: string }
+
+function includesMessage(preview: Room['lastMessage'], message: NonNullable<Room['lastMessage']>) {
+  return preview && (preview.timestamp > message.timestamp ||
+    (preview.timestamp === message.timestamp && preview.senderId === message.senderId && preview.text === message.text))
+}
+
+function applyRoomListChange(room: Room, change: RoomListChange): Room {
+  if (!('message' in change)) return { ...room, unreadCount: 0 }
+
+  return {
+    ...room,
+    lastMessage: !room.lastMessage || change.message.timestamp >= room.lastMessage.timestamp
+      ? change.message
+      : room.lastMessage,
+    unreadCount: (room.unreadCount ?? 0) + Number(change.increment),
+  }
 }
 
 export function ChatsPage({ user, onLogout }: { user: AuthenticatedUser; onLogout: () => void }) {
@@ -42,6 +63,9 @@ export function ChatsPage({ user, onLogout }: { user: AuthenticatedUser; onLogou
   const [attempt, setAttempt] = useState(0)
   const [creating, setCreating] = useState<'direct' | 'group' | null>(null)
   const [settingsRoomId, setSettingsRoomId] = useState<string>()
+  const roomListChanges = useRef<RoomListChange[] | null>(null)
+  const serverPreviews = useRef(new Map<string, Room['lastMessage']>())
+  const seenMessages = useRef(new Set<string>())
   const selectedRoom = rooms.find((room) => room.roomId === roomId)
   const contacts = [...new Map(rooms.flatMap((room) => room.type === 'direct' && room.directUser
     ? [[room.directUser.userId, room.directUser] as const] : [])).values()]
@@ -82,19 +106,65 @@ export function ChatsPage({ user, onLogout }: { user: AuthenticatedUser; onLogou
     }
   }, [attempt, viewingRequests])
 
+  function updateRoomList(change: RoomListChange) {
+    roomListChanges.current?.push(change)
+    setRooms((current) => current.map((room) => room.roomId === change.roomId
+      ? applyRoomListChange(room, change)
+      : room))
+  }
+
+  useLayoutEffect(() => {
+    if (roomId) updateRoomList({ roomId })
+  }, [roomId])
+
+  const receiveSidebarMessage = useEffectEvent((message: RoomMessage) => {
+    const { roomId: messageRoomId, messageId, senderId, timestamp, text } = message
+    if (seenMessages.current.has(messageId)) return
+    seenMessages.current.add(messageId)
+    if (seenMessages.current.size > 256) {
+      const oldest = seenMessages.current.values().next().value
+      if (oldest !== undefined) seenMessages.current.delete(oldest)
+    }
+    const preview = { text: Array.from(text ?? '').slice(0, 160).join(''), senderId, timestamp }
+    if (includesMessage(serverPreviews.current.get(messageRoomId), preview)) return
+    updateRoomList({ roomId: messageRoomId, message: preview, increment: senderId !== currentUserId && messageRoomId !== roomId })
+  })
+
+  const applyRoomList = useEffectEvent((listed: Room[], changes: RoomListChange[]) => {
+    serverPreviews.current = new Map(listed.map((room) => [room.roomId, room.lastMessage]))
+    const byId = new Map(listed.map((room) => [room.roomId, room]))
+    // Replay changes that arrived while this request was in flight, unless the snapshot already includes them.
+    for (const change of changes) {
+      const room = byId.get(change.roomId)
+      if (room && (!('message' in change) || !includesMessage(serverPreviews.current.get(change.roomId), change.message))) {
+        byId.set(change.roomId, applyRoomListChange(room, change))
+      }
+    }
+    setRooms(Array.from(byId.values(), (room) => room.roomId === roomId
+      ? { ...room, unreadCount: 0 }
+      : room))
+  })
+
   useEffect(() => {
     const controller = new AbortController()
+    const changes: RoomListChange[] = []
+    roomListChanges.current = changes
     void listRooms(controller.signal).then(({ rooms: listed }) => {
       if (controller.signal.aborted) return
-      setRooms(listed)
+      applyRoomList(listed, changes)
       setError('')
       setLoading(false)
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return
       setError(error instanceof ApiError ? error.message : 'Could not load chats.')
       setLoading(false)
+    }).finally(() => {
+      if (roomListChanges.current === changes) roomListChanges.current = null
     })
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      if (roomListChanges.current === changes) roomListChanges.current = null
+    }
   }, [attempt])
 
   useEffect(() => {
@@ -119,9 +189,12 @@ export function ChatsPage({ user, onLogout }: { user: AuthenticatedUser; onLogou
       }
       refreshRooms()
     }
+    const onNewMessage = (message: RoomMessage) => receiveSidebarMessage(message)
+    socket.on('new_message', onNewMessage)
     socket.on('connect', refreshRooms)
     socket.on('update_membership', onMembership)
     return () => {
+      socket.off('new_message', onNewMessage)
       socket.off('connect', refreshRooms)
       socket.off('update_membership', onMembership)
     }
@@ -231,8 +304,8 @@ export function ChatsPage({ user, onLogout }: { user: AuthenticatedUser; onLogou
                             {room.status === 'pending' ? <span className="text-brand">Pending</span> : room.lastMessage?.text || (room.type === 'group' ? `${room.participants.length} members` : room.directUser?.username ? `@${room.directUser.username}` : 'Direct chat')}
                           </span>
                         </span>
-                        {!!room.unreadCount && room.unreadCount > 0 && (
-                          <span aria-label={`${room.unreadCount} unread`} className="shrink-0 rounded-full border border-border px-2 text-xs tabular-nums">
+                        {room.roomId !== roomId && !!room.unreadCount && room.unreadCount > 0 && (
+                          <span aria-label={`${room.unreadCount} unread`} className="shrink-0 rounded-full border border-brand/30 px-2 text-xs font-semibold text-brand tabular-nums">
                             {room.unreadCount}
                           </span>
                         )}

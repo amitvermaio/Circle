@@ -233,7 +233,7 @@ describe("socket messaging", () => {
 
     try {
       await joinRoom(senderSocket, roomId);
-      await joinRoom(receiverSocket, roomId);
+      // A participant's sidebar gets new messages before they join the conversation.
       const received = new Promise<Record<string, unknown>>((resolve) => receiverSocket.once("new_message", resolve));
       const sent = await new Promise<{ success: boolean }>((resolve) => {
         senderSocket.emit("send_message", { roomId, text: "hello", senderId: receiver.user.userId }, resolve);
@@ -255,6 +255,7 @@ describe("socket messaging", () => {
         expect.objectContaining({ roomId, status: "accepted", lastMessage, unreadCount: 1 }),
       ]);
 
+      await joinRoom(receiverSocket, roomId);
       const typing = new Promise<unknown>((resolve) => senderSocket.once("typing", resolve));
       receiverSocket.emit("typing", { roomId });
       expect(await typing).toMatchObject({ roomId, senderId: receiver.user.userId });
