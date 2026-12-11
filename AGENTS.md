@@ -60,7 +60,8 @@ Don't treat these as existing code. Work on them in the order listed unless the 
 **2. Chats and groups**
 - One-to-one chats and group chats.
 - Group creation only with users the creator already chats with.
-- Group management: add and remove members, group name, and group photo.
+- Group management: add an
+- d remove members, group name, and group photo.
 
 **3. Messaging**
 - Message history loaded from MongoDB, with pagination.
